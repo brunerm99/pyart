@@ -255,7 +255,7 @@ class ChlFile:
         self.first_gate_offset = None
 
         # private attributes
-        self._dstring = b""  # string containing field data.
+        self._dstring = bytearray()  # bytearray containing field data.
         self._bit_mask = None  # bit mask specifying fields present in file.
         self._dtype = None  # NumPy dtype for a single gate (all fields).
         self._ray_bsize = None  # size in bytes of a single ray (all fields).
@@ -373,7 +373,19 @@ class ChlFile:
             # this is the first ray_hdr block read
             self.ngates = packet["gates"]
             self._bit_mask = packet["bit_mask"]
-            self._field_nums = [b for b in range(38) if self._bit_mask & 2**b]
+            field_nums = [b for b in range(38) if self._bit_mask & 2**b]
+            missing = [b for b in field_nums if b not in self.field_info]
+            if missing:
+                shifted = [b - 1 for b in field_nums if b > 0]
+                if len(shifted) == len(field_nums) and all(
+                    b in self.field_info for b in shifted
+                ):
+                    field_nums = shifted
+                else:
+                    raise KeyError(
+                        f"Missing field_scale entries for bit positions: {missing}"
+                    )
+            self._field_nums = field_nums
             self._dtype = ",".join(
                 [DATA_FORMAT[self.field_info[i]["format"]] for i in self._field_nums]
             )
@@ -386,7 +398,7 @@ class ChlFile:
                 raise NotImplementedError("number of gates vary.")
 
         # store ray data and pointing data
-        self._dstring += self._fh.read(self._ray_bsize)
+        self._dstring.extend(self._fh.read(self._ray_bsize))
         if self._include_ns_time:
             self.time.append(packet["time"] + packet["ns_time"] / 1e9)
         else:
@@ -436,8 +448,11 @@ DATA_FORMAT = ["uint8", "uint64", "float32", "uint16"]
 
 def _unpack_structure(string, structure):
     """Unpack a structure."""
-    fmt = "".join([i[1] for i in structure])
-    tpl = struct.unpack(fmt, string)
+    fmt = "<" + "".join([i[1] for i in structure])
+    size = struct.calcsize(fmt)
+    if len(string) < size:
+        raise ValueError(f"Expected at least {size} bytes, got {len(string)}")
+    tpl = struct.unpack_from(fmt, string)
     return dict(zip([i[0] for i in structure], tpl))
 
 
@@ -449,17 +464,17 @@ ARCH_FILE_HDR_T = (
 )
 
 ARCH_RAY_HEADER = (
-    ("azimuth", "f"),
-    ("elevation", "f"),
-    ("azimuth_width", "f"),
-    ("elevation_width", "f"),
-    ("gates", "H"),
-    ("beam_index", "H"),
-    ("ns_time", "I"),
-    ("time", "Q"),
-    ("bit_mask", "Q"),
-    ("ray_number", "I"),
-    ("num_pulses", "I"),
+    ("azimuth", "f"),  # float (4 bytes)
+    ("elevation", "f"),  # float (4 bytes)
+    ("azimuth_width", "f"),  # float (4 bytes)
+    ("elevation_width", "f"),  # float (4 bytes)
+    ("gates", "H"),  # unsigned short (2 bytes)
+    ("beam_index", "H"),  # unsigned short (2 bytes)
+    ("ns_time", "I"),  # unsigned int (4 bytes)
+    ("time", "Q"),  # unsigned long long (8 bytes)
+    ("bit_mask", "Q"),  # unsigned long long (8 bytes)
+    ("ray_number", "I"),  # unsigned int (4 bytes)
+    ("num_pulses", "I"),  # unsigned int (4 bytes)
 )
 
 FIELD_SCALE_T = (
